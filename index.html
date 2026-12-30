@@ -29,8 +29,13 @@
   .seg button{flex:1;min-height:46px;border:1px solid #444;border-radius:10px;background:#111;font-size:16px;padding:0 2px}
   .seg button[aria-pressed=true]{background:#eee;color:#000;border-color:#eee;font-weight:700}
   .sub{min-height:40px;border:1px solid #444;border-radius:10px;background:none;font-size:15px}
-  #go{min-height:120px;border:0;border-radius:18px;background:#ffb300;color:#000;font-size:36px;font-weight:700}
+  #go{min-height:100px;border:0;border-radius:18px;background:#ffb300;color:#000;font-size:36px;font-weight:700}
   .note{font-size:13px;color:#888;line-height:1.6;margin:0}
+  .memo{display:flex;gap:6px}
+  #park{flex:1;min-width:0;min-height:46px;box-sizing:border-box;border:1px solid #444;border-radius:10px;background:#111;
+    color:#fff;font:inherit;font-size:20px;padding:0 10px;-webkit-user-select:text;user-select:text}
+  #park::placeholder{color:#666;font-size:16px}
+  #parkClear{min-width:64px;border:1px solid #444;border-radius:10px;background:none;font-size:15px}
 
   /* 運転中の画面 */
   #drive{position:fixed;left:0;top:0;width:100%;height:100%;box-sizing:border-box;display:flex;flex-direction:column;
@@ -41,6 +46,11 @@
   #time circle{fill:#f2f2f2;stroke:none}
   .night #time{stroke:#bdbdbd}
   .night #time circle{fill:#bdbdbd}
+  .dim #time{stroke:#6e6e6e}
+  .dim #time circle{fill:#6e6e6e}
+  .dim #bar{color:#5c5c5c}
+  .dim #bar.rest{background:#8a6100;color:#000}
+  #tone{position:absolute;z-index:1;top:2px;left:max(6px,env(safe-area-inset-left));width:44px;height:44px;border:0;background:none;color:#555;font-size:22px}
   #bar{height:58px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;
     font-size:28px;color:#999;white-space:nowrap;border-radius:12px}
   #bar.rest{background:#ffb300;color:#000;justify-content:center;font-size:36px;font-weight:700}
@@ -59,9 +69,16 @@
     <div class="label">お知らせ音</div>
     <div class="seg" id="snd"><button data-v="0">なし</button><button data-v="1">あり</button></div>
     <button class="sub" id="try">音を試す</button>
+    <div class="label">文字の明るさ</div>
+    <div class="seg" id="dim"><button data-v="0">自動</button><button data-v="1">明るい</button><button data-v="2">暗い</button></div>
   </div>
   <div class="col">
     <button id="go">出発する</button>
+    <div class="label">駐車位置のメモ<span id="parkWhen"></span></div>
+    <div class="memo">
+      <input id="park" type="text" maxlength="40" enterkeyhint="done" autocomplete="off" placeholder="例：3階 B-12">
+      <button id="parkClear">消す</button>
+    </div>
     <p class="note">画面の明るさは低めがおすすめです（充電なしのため）。<br>曲は先に音楽アプリで流してから、ここに戻ってください。</p>
     <p class="note" id="install" hidden>Safariの共有ボタン →「ホーム画面に追加」してから使ってください。</p>
     <p class="note" id="offline">圏外用の保存を準備中…</p>
@@ -69,6 +86,7 @@
 </main>
 
 <div id="drive" hidden>
+  <button id="tone" aria-label="文字の明るさを切り替える">◐</button>
   <button id="quit" aria-label="終了">✕</button>
   <svg id="time" preserveAspectRatio="xMidYMid meet" role="img"></svg>
   <div id="warn" hidden>画面が自動で消えるかもしれません（設定 → 画面表示と明るさ → 自動ロック →「なし」）</div>
@@ -82,7 +100,7 @@ const BREAK_GAP = 15 * 60000;   // これ以上離れたら休憩とみなして
 const SHOW_REST = 5 * 60000;    // お知らせを出しておく時間
 const $ = id => document.getElementById(id);
 
-let st = {brk: 120, snd: 0, start: 0, seen: 0, chimed: 0, flip: false};
+let st = {brk: 120, snd: 0, dim: 0, park: '', parkAt: 0, start: 0, seen: 0, chimed: 0, flip: false};
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY))); } catch (e) {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} };
 
@@ -176,7 +194,7 @@ function tick() {
   if (sig === last) return;
   last = sig;
   drawTime(hm);
-  $('drive').classList.toggle('night', now.getHours() >= 18 || now.getHours() < 6);
+  applyTone(now);
   // 焼き付き防止に、毎分少しだけ位置をずらす
   const k = now.getMinutes() % 4;
   $('time').style.transform = `translate(${[0,3,0,-3][k]}px,${[-3,0,3,0][k]}px)`;
@@ -184,6 +202,21 @@ function tick() {
   $('bar').innerHTML = rest
     ? `そろそろ休憩しませんか（${span(mins)}）`
     : `<span>${now.getMonth()+1}月${now.getDate()}日(${DAYS[now.getDay()]})</span><span>出発から ${span(mins)}</span>`;
+}
+
+/* 文字の明るさ：0=自動（18時〜6時は少し暗く） 1=明るい 2=暗い */
+function applyTone(now = new Date()) {
+  const late = now.getHours() >= 18 || now.getHours() < 6;
+  $('drive').classList.toggle('night', st.dim === 0 && late);
+  $('drive').classList.toggle('dim', st.dim === 2);
+}
+
+/* 駐車位置のメモ（この端末の中だけに保存） */
+function paintPark() {
+  const d = new Date(st.parkAt);
+  $('parkWhen').textContent = st.park && st.parkAt
+    ? `（${d.getMonth()+1}月${d.getDate()}日 ${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}に保存）` : '';
+  $('parkClear').hidden = !st.park;
 }
 
 /* 画面の向き（縦向きロック中は中身を90°回して横にする） */
@@ -208,17 +241,25 @@ function endTrip() { st.start = 0; save(); showSetup(); }
 
 /* 操作 */
 function paint() {
-  for (const [id, key] of [['brk','brk'], ['snd','snd']])
+  for (const [id, key] of [['brk','brk'], ['snd','snd'], ['dim','dim']])
     for (const b of $(id).children) b.setAttribute('aria-pressed', String(+b.dataset.v === st[key]));
   $('try').hidden = !st.snd;
 }
-for (const [id, key] of [['brk','brk'], ['snd','snd']])
+for (const [id, key] of [['brk','brk'], ['snd','snd'], ['dim','dim']])
   $(id).addEventListener('click', e => {
     if (!e.target.dataset.v) return;
     st[key] = +e.target.dataset.v; save(); paint();
     if (key === 'snd' && st.snd) unlockAudio();
   });
 $('try').addEventListener('click', chime);
+$('park').value = st.park;
+$('park').addEventListener('input', e => { st.park = e.target.value; st.parkAt = Date.now(); save(); paintPark(); });
+$('park').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) e.target.blur(); });
+$('parkClear').addEventListener('click', () => { st.park = $('park').value = ''; st.parkAt = 0; save(); paintPark(); });
+$('tone').addEventListener('click', e => {
+  e.stopPropagation();
+  st.dim = (st.dim + 1) % 3; save(); paint(); applyTone();
+});
 $('go').addEventListener('click', () => {
   if (st.snd) unlockAudio();
   st.start = st.seen = Date.now(); st.chimed = 0; save();
@@ -242,15 +283,21 @@ setInterval(tick, 1000);
 
 /* 起動 */
 paint();
+paintPark();
 if (!navigator.standalone && !matchMedia('(display-mode: standalone)').matches) $('install').hidden = false;
 if (st.start && Date.now() - st.seen < BREAK_GAP) showDrive();
 
 if ('serviceWorker' in navigator) {
+  // 新しい版に入れ替わったら、出発前の画面なら読み直す
+  if (navigator.serviceWorker.controller)
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if ($('drive').hidden && document.activeElement !== $('park')) location.reload();
+    }, {once: true});
   navigator.serviceWorker.register('sw.js')
     .then(() => navigator.serviceWorker.ready)
     .then(async () => {
       // 消えていたら取り直す
-      const c = await caches.open('driveclock-v1');
+      const c = await caches.open('driveclock-v2');
       for (const f of ['./','index.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'])
         if (!await c.match(f)) await c.add(f);
       $('offline').textContent = '✓ 圏外でも使えるように保存しました';
